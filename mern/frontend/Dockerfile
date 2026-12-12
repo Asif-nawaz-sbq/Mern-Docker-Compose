@@ -1,23 +1,25 @@
-# Use the official image as a parent image
-# Description: Dockerfile for the client side of the MERN stack application
-
-# Use the official image as a parent image
-FROM node:18.9.1
-
-# Set the working directory
+# ---------- Stage 1: build the React app ----------
+FROM node:20-alpine AS build
 WORKDIR /app
 
-# Copy the file from your host to your current location
-COPY package.json .
+# Skip the big Cypress test-tool download (not needed to build)
+ENV CYPRESS_INSTALL_BINARY=0
 
-# Run the command inside your image filesystem
-RUN npm install
+# Install packages first (cached layer, same trick as the backend)
+COPY package*.json ./
+RUN npm ci
 
-# Inform Docker that the container is listening on the specified port at runtime
-EXPOSE 5173
-
-# Copy the rest of your app's source code from your host to your image filesystem
+# Copy source code and build static files into /app/dist
 COPY . .
+RUN npm run build
 
-# Run the specified command within the container
-CMD ["npm", "run", "dev"]
+# ---------- Stage 2: serve with nginx ----------
+FROM nginx:alpine
+
+# Use our nginx config instead of the default one
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+
+# Copy ONLY the built files from stage 1
+COPY --from=build /app/dist /usr/share/nginx/html
+
+EXPOSE 80
