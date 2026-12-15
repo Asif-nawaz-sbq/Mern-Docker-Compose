@@ -21,6 +21,5 @@ cd /opt/mern
 # 4. Build the images and start the database, backend and frontend
 docker compose up -d --build
 
-# 5. Needed by the CI/CD deploy (scripts/deploy.sh)
-snap install aws-cli --classic
+# 5. Let the ubuntu user (and the CI/CD pipeline) update the code
 chown -R ubuntu:ubuntu /opt/mern

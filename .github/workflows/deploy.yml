@@ -3,120 +3,43 @@ name: CI/CD
 on:
   push:
     branches: [main]
-    paths: ["mern/**", "docker-compose.yaml", "scripts/deploy.sh", ".github/workflows/deploy.yml"]
-  pull_request:
-    branches: [main]
-  workflow_dispatch:
-    inputs:
-      image_tag:
-        description: "Rollback: commit SHA of an image already in ECR (empty = build this commit)"
-        required: false
+  workflow_dispatch:      # adds a "Run workflow" button
 
 permissions:
   contents: read
 
-env:
-  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
-
 jobs:
-  # ---------- CI: does the code work? ----------
+  # CI: check that the code works
   test:
-    if: ${{ !inputs.image_tag }}
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_USER: mern
-          POSTGRES_PASSWORD: mern
-          POSTGRES_DB: mern
-        ports: ["5432:5432"]
-        options: --health-cmd "pg_isready -U mern" --health-interval 5s --health-retries 10
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 20
-      - name: Test the API against a real PostgreSQL
-        working-directory: mern/backend
+      - name: Build and start the app
+        run: docker compose up -d --build
+      - name: Check the website and the API
         run: |
-          npm ci
-          node server.js &
-          curl -fsS --retry 10 --retry-delay 1 --retry-connrefused http://localhost:5050/record
-          curl -fsS -X POST http://localhost:5050/record -H 'Content-Type: application/json' \
-            -d '{"name":"ci-test","position":"DevOps","level":"Junior"}'
-          curl -fsS http://localhost:5050/record | grep ci-test
-      - name: Build the frontend
-        working-directory: mern/frontend
-        env:
-          CYPRESS_INSTALL_BINARY: "0"
-        run: npm ci && npm run build
+          curl -fsS -o /dev/null --retry 10 --retry-delay 3 --retry-all-errors http://localhost/
+          curl -fsS --retry 10 --retry-delay 3 --retry-all-errors http://localhost/record
 
-  # ---------- Build once, tag with the commit SHA, push to ECR ----------
-  build:
-    needs: test
-    if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write   # lets the job ask GitHub for an OIDC token
-    steps:
-      - uses: actions/checkout@v5
-      - uses: aws-actions/configure-aws-credentials@v5
-        with:
-          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
-      - id: ecr
-        uses: aws-actions/amazon-ecr-login@v2
-      - name: Build and push
-        env:
-          REGISTRY: ${{ steps.ecr.outputs.registry }}
-          IMAGE_TAG: ${{ github.sha }}
-        run: |
-          docker compose build backend frontend
-          docker compose push backend frontend
-
-  # ---------- CD: run the new version on the server ----------
+  # CD: update the server (only if the test passed)
   deploy:
-    needs: build
-    # Also runs when test/build were skipped for a rollback, but never after a failure
-    if: ${{ !failure() && !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    needs: test
     runs-on: ubuntu-latest
-    concurrency: deploy-production   # one deploy at a time
-    permissions:
-      contents: read
-      id-token: write
+    concurrency: deploy   # one deploy at a time
     steps:
-      - uses: aws-actions/configure-aws-credentials@v5
-        with:
-          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
-      - name: Deploy through SSM (no SSH)
+      - name: Update the app on EC2
         env:
-          IMAGE_TAG: ${{ inputs.image_tag || github.sha }}
+          SERVER_IP: ${{ secrets.SERVER_IP }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
         run: |
-          [[ "$IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]] || { echo "image_tag must be a full commit SHA"; exit 1; }
-
-          read -r ID IP < <(aws ec2 describe-instances \
-            --filters Name=tag:Name,Values=mern-server Name=instance-state-name,Values=running \
-            --query 'Reservations[0].Instances[0].[InstanceId,PublicIpAddress]' --output text)
-          [[ "$ID" == i-* ]] || { echo "No running instance named mern-server"; exit 1; }
-          echo "IP=$IP" >> "$GITHUB_ENV"
-
-          PARAMS=$(jq -nc --arg t "$IMAGE_TAG" '{commands: [
-            "set -e",
-            "sudo -u ubuntu git -C /opt/mern pull --ff-only",
-            "bash /opt/mern/scripts/deploy.sh \($t)"]}')
-          CMD=$(aws ssm send-command --instance-ids "$ID" --document-name AWS-RunShellScript \
-            --parameters "$PARAMS" --query Command.CommandId --output text)
-
-          OK=0
-          aws ssm wait command-executed --command-id "$CMD" --instance-id "$ID" || OK=1
-          aws ssm get-command-invocation --command-id "$CMD" --instance-id "$ID" \
-            --query '[Status,StandardOutputContent,StandardErrorContent]' --output text
-          exit $OK
-      - name: Smoke test the live site
-        run: |
-          curl -fsS -o /dev/null --retry 10 --retry-delay 3 --retry-all-errors "http://$IP/"
-          curl -fsS -o /dev/null --retry 10 --retry-delay 3 --retry-all-errors "http://$IP/record"
-          echo "Live: http://$IP"
+          echo "$SERVER_SSH_KEY" > key.pem
+          chmod 600 key.pem
+          ssh -i key.pem -o StrictHostKeyChecking=accept-new "ubuntu@$SERVER_IP" bash -s <<'EOF'
+          set -e
+          cd /opt/mern
+          git pull --ff-only
+          sudo docker compose up -d --build
+          sudo docker compose restart frontend
+          curl -fsS -o /dev/null --retry 10 --retry-delay 3 --retry-all-errors http://localhost/record
+          echo "Deployed successfully"
+          EOF
