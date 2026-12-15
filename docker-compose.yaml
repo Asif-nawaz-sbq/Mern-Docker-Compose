@@ -1,20 +1,37 @@
 services:
-  mongodb:
-    image: mongo:7
+  # Local database for running on one machine.
+  # On AWS the backend points at RDS instead (set DATABASE_URL and DB_SSL=true).
+  postgres:
+    image: postgres:17
     restart: unless-stopped
+    environment:
+      POSTGRES_USER: mern
+      POSTGRES_PASSWORD: mern      # local dev only: the RDS password lives in SSM
+      POSTGRES_DB: mern
     volumes:
-      - mongo-data:/data/db      # database files live in a named volume
+      - pg-data:/var/lib/postgresql/data   # database files live in a named volume
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mern -d mern"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   backend:
     build: ./mern/backend
+    image: ${REGISTRY:-local}/mern-backend:${IMAGE_TAG:-latest}   # CI/CD sets these to the ECR image
     restart: unless-stopped
     environment:
-      MONGO_URI: mongodb://mongodb:27017   # "mongodb" = the service name above
+      # Read from the environment (e.g. loaded from SSM Parameter Store);
+      # falls back to the local postgres container if not set
+      DATABASE_URL: ${DATABASE_URL:-postgres://mern:mern@postgres:5432/mern}   # "postgres" = the service name above
+      DB_SSL: ${DB_SSL:-false}
     depends_on:
-      - mongodb
+      postgres:
+        condition: service_healthy   # wait until the DB accepts connections
 
   frontend:
     build: ./mern/frontend
+    image: ${REGISTRY:-local}/mern-frontend:${IMAGE_TAG:-latest}   # CI/CD sets these to the ECR image
     restart: unless-stopped
     ports:
       - "80:80"                  # the ONLY port open to the outside world
@@ -22,4 +39,4 @@ services:
       - backend
 
 volumes:
-  mongo-data:
+  pg-data:

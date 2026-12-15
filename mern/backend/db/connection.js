@@ -1,24 +1,35 @@
-import { MongoClient, ServerApiVersion } from "mongodb";
+import fs from "fs";
+import pg from "pg";
 
-const URI = process.env.MONGO_URI || "mongodb://localhost:27017";
-const client = new MongoClient(URI, {
-  serverApi: {
-    version: ServerApiVersion.v1,
-    strict: true,
-    deprecationErrors: true,
-  },
-});
+// DATABASE_URL looks like: postgres://user:password@host:5432/dbname
+// (no "?sslmode=..." in it: SSL is set with DB_SSL below)
+const connectionString =
+  process.env.DATABASE_URL || "postgres://mern:mern@localhost:5432/mern";
 
+// Amazon RDS requires SSL. DB_SSL=true turns it on and checks the server's
+// certificate against the AWS RDS certificate bundle baked into the image.
+const ssl =
+  process.env.DB_SSL === "true"
+    ? { ca: fs.readFileSync("/app/rds-ca.pem").toString() }
+    : false;
+
+// A pool keeps a few connections open and reuses them for each request
+const pool = new pg.Pool({ connectionString, ssl, max: 10 });
+
+// Create the table on startup if it doesn't exist yet.
+// (Real projects use a migration tool for this; fine for learning.)
 try {
-  // Connect the client to the server
-  await client.connect();
-  // Send a ping to confirm a successful connection
-  await client.db("admin").command({ ping: 1 });
-  console.log("Pinged your deployment. You successfully connected to MongoDB!");
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS records (
+      id       SERIAL PRIMARY KEY,
+      name     TEXT NOT NULL,
+      position TEXT NOT NULL,
+      level    TEXT NOT NULL
+    )
+  `);
+  console.log("Connected to PostgreSQL, table 'records' is ready");
 } catch (err) {
-  console.error(err);
+  console.error("Could not connect to PostgreSQL:", err.message);
 }
 
-let db = client.db("employees");
-
-export default db;
+export default pool;
