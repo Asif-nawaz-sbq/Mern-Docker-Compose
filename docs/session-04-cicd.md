@@ -1,7 +1,9 @@
 # Session 4: CI/CD with GitHub Actions (simple version)
 
 ```
-git push  ─►  test: does the app start and answer?  ─►  deploy: GitHub logs in to EC2 and updates the app
+git push ─► build (on GitHub): build images ─► test them ─► store them in GHCR
+                                                              │
+            deploy: the EC2 server downloads the images and restarts the app
 ```
 
 ## Step 1: Create a key for GitHub (on the server)
@@ -23,11 +25,14 @@ The Security Group must allow port 22, because GitHub connects from changing IPs
 
 ## Step 3: Push, then watch the Actions tab
 
-Every push to `main` now tests and deploys.
+Every push to `main` now builds, tests and deploys. The server never builds anything.
+
+Images are stored in **GHCR** (GitHub Container Registry) as `ghcr.io/asif-nawaz-sbq/mern-backend:<commit SHA>`
+and `mern-frontend:<commit SHA>`. The server logs in with a temporary token that expires when the job ends.
 
 ## New server?
 
-Repeat Step 1 and update both secrets.
+Launch it with `scripts/ec2-userdata.sh`, repeat Step 1, update both secrets, then run the workflow. It starts the app.
 
 ## Interview questions
 
@@ -38,4 +43,7 @@ Repeat Step 1 and update both secrets.
 | What happens if the test fails? | `needs: test` stops the deploy; the live site keeps running. | Broken code never reaches users. |
 | Why use GitHub Secrets? | They are encrypted and hidden in logs. | Keys must never be in the code. |
 | How do you roll back here? | `git revert <commit>` and push. | The pipeline deploys the old code again. |
-| What would a bigger company improve? | Store built images in a registry, avoid open SSH, deploy with no downtime. | This version builds on the server and has a few seconds of downtime. |
+| Why not build on the production server? | Building uses CPU, memory and disk that the live app needs. | Build once in CI; the server only runs. |
+| What is a container registry? | Storage for Docker images: GHCR, ECR, Docker Hub. | CI pushes images there and servers pull them. |
+| Why tag images with the commit SHA? | Each image maps to exactly one version of the code. | You know what is running. |
+| What would a bigger company improve? | Avoid open SSH and deploy with no downtime. | This version has a few seconds of downtime. |

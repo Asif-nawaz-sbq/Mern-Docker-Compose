@@ -18,8 +18,7 @@ usermod -aG docker ubuntu   # lets the "ubuntu" user run docker without sudo
 git clone https://github.com/Asif-nawaz-sbq/Mern-Docker-Compose.git /opt/mern
 cd /opt/mern
 
-# 4. Build the images and start the database, backend and frontend
-docker compose up -d --build
-
-# 5. Let the ubuntu user (and the CI/CD pipeline) update the code
+# 4. Let the ubuntu user (and the CI/CD pipeline) update the code
 chown -R ubuntu:ubuntu /opt/mern
+
+# Nothing is built here: the CI/CD pipeline builds the images and starts the app

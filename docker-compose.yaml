@@ -18,6 +18,7 @@ services:
 
   backend:
     build: ./mern/backend
+    image: ${REGISTRY:-local}/mern-backend:${IMAGE_TAG:-latest}   # set by CI/CD
     restart: unless-stopped
     environment:
       # Read from the environment (e.g. loaded from SSM Parameter Store);
@@ -30,6 +31,7 @@ services:
 
   frontend:
     build: ./mern/frontend
+    image: ${REGISTRY:-local}/mern-frontend:${IMAGE_TAG:-latest}   # set by CI/CD
     restart: unless-stopped
     ports:
       - "80:80"                  # the ONLY port open to the outside world

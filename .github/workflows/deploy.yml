@@ -5,41 +5,74 @@ on:
     branches: [main]
   workflow_dispatch:      # adds a "Run workflow" button
 
-permissions:
-  contents: read
+concurrency: production   # one run at a time
+
+env:
+  REGISTRY: ghcr.io/asif-nawaz-sbq   # GitHub's image storage (must be lowercase)
+  IMAGE_TAG: ${{ github.sha }}       # every image is named after its commit
 
 jobs:
-  # CI: check that the code works
-  test:
+  # CI: build the images on GitHub, test them, then store them
+  build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write     # allowed to upload images
     steps:
       - uses: actions/checkout@v5
-      - name: Build and start the app
-        run: docker compose up -d --build
-      - name: Check the website and the API
+
+      - name: Build the images
+        run: docker compose build
+
+      - name: Test the images
         run: |
+          docker compose up -d --no-build
           curl -fsS -o /dev/null --retry 10 --retry-delay 3 --retry-all-errors http://localhost/
           curl -fsS --retry 10 --retry-delay 3 --retry-all-errors http://localhost/record
 
-  # CD: update the server (only if the test passed)
+      - name: Store the images in GHCR
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker compose push backend frontend
+
+  # CD: the server downloads the images and restarts the app (it builds nothing)
   deploy:
-    needs: test
+    needs: build
     runs-on: ubuntu-latest
-    concurrency: deploy   # one deploy at a time
+    permissions:
+      packages: read      # allowed to download images
     steps:
       - name: Update the app on EC2
         env:
           SERVER_IP: ${{ secrets.SERVER_IP }}
           SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "$SERVER_SSH_KEY" > key.pem
           chmod 600 key.pem
-          ssh -i key.pem -o StrictHostKeyChecking=accept-new "ubuntu@$SERVER_IP" bash -s <<'EOF'
+          server() { ssh -i key.pem -o StrictHostKeyChecking=accept-new "ubuntu@$SERVER_IP" "$@"; }
+
+          # Log the server in to GHCR with this job's temporary token
+          echo "$TOKEN" | server sudo docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+          server bash -s -- "$REGISTRY" "$IMAGE_TAG" <<'EOF'
           set -e
           cd /opt/mern
           git pull --ff-only
-          sudo docker compose up -d --build
+
+          # Compose reads .env, so the server remembers which version it runs
+          printf 'REGISTRY=%s\nIMAGE_TAG=%s\n' "$1" "$2" > .env
+
+          sudo docker compose pull backend frontend
+          sudo docker compose up -d --no-build
           sudo docker compose restart frontend
           curl -fsS -o /dev/null --retry 10 --retry-delay 3 --retry-all-errors http://localhost/record
-          echo "Deployed successfully"
+
+          # Clean up: log out, then remove old images and build leftovers
+          sudo docker logout ghcr.io
+          sudo docker image prune -af
+          sudo docker builder prune -af
+          echo "Deployed version $2"
           EOF
