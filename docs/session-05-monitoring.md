@@ -22,6 +22,22 @@ EC2 ──CPU %──► CloudWatch ──above 60%──► Alarm ──► SNS
 
 Use the same region as the server for everything.
 
+## Part B: Memory and disk (CloudWatch agent)
+
+1. Attach an EC2 role with the policy `CloudWatchAgentServerPolicy` to the server.
+2. On the server:
+   ```bash
+   cd /tmp
+   curl -fLO https://amazoncloudwatch-agent.s3.amazonaws.com/ubuntu/amd64/latest/amazon-cloudwatch-agent.deb
+   sudo dpkg -i amazon-cloudwatch-agent.deb
+   cd /opt/mern
+   sudo /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -s -c file:monitoring/cloudwatch-agent.json
+   ```
+3. **CloudWatch → Metrics → All metrics → MERN → InstanceId**: `mem_used_percent` and `disk_used_percent`.
+4. Create an alarm on `disk_used_percent` greater than 80.
+
+**Lesson learned:** the first alarm email never came because the SNS subscription was still "Pending confirmation".
+
 ## Interview questions
 
 | Question | Answer | Logic |
