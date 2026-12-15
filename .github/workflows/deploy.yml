@@ -2,10 +2,10 @@ name: CI/CD
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]   # main = production, dev = dev server
   workflow_dispatch:      # adds a "Run workflow" button
 
-concurrency: production   # one run at a time
+concurrency: ${{ github.ref_name }}   # one run at a time per stage
 
 env:
   REGISTRY: ghcr.io/asif-nawaz-sbq   # GitHub's image storage (must be lowercase)
@@ -40,16 +40,21 @@ jobs:
   # CD: the server downloads the images and restarts the app (it builds nothing)
   deploy:
     needs: build
+    if: github.ref_name == 'main' || github.ref_name == 'dev'
     runs-on: ubuntu-latest
+    environment: ${{ github.ref_name == 'main' && 'production' || 'dev' }}
     permissions:
       packages: read      # allowed to download images
     steps:
       - name: Update the app on EC2
         env:
-          SERVER_IP: ${{ secrets.SERVER_IP }}
-          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          # main uses the production secrets, dev uses the DEV_ ones
+          SERVER_IP: ${{ github.ref_name == 'main' && secrets.SERVER_IP || secrets.DEV_SERVER_IP }}
+          SERVER_SSH_KEY: ${{ github.ref_name == 'main' && secrets.SERVER_SSH_KEY || secrets.DEV_SERVER_SSH_KEY }}
+          BRANCH: ${{ github.ref_name }}
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          [ -n "$SERVER_IP" ] && [ -n "$SERVER_SSH_KEY" ] || { echo "Server secrets for '$BRANCH' are missing"; exit 1; }
           echo "$SERVER_SSH_KEY" > key.pem
           chmod 600 key.pem
           server() { ssh -i key.pem -o StrictHostKeyChecking=accept-new "ubuntu@$SERVER_IP" "$@"; }
@@ -57,9 +62,11 @@ jobs:
           # Log the server in to GHCR with this job's temporary token
           echo "$TOKEN" | server sudo docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
-          server bash -s -- "$REGISTRY" "$IMAGE_TAG" <<'EOF'
+          server bash -s -- "$REGISTRY" "$IMAGE_TAG" "$BRANCH" <<'EOF'
           set -e
           cd /opt/mern
+          git fetch origin
+          git checkout "$3"
           git pull --ff-only
 
           # Compose reads .env, so the server remembers which version it runs
@@ -74,5 +81,5 @@ jobs:
           sudo docker logout ghcr.io
           sudo docker image prune -af
           sudo docker builder prune -af
-          echo "Deployed version $2"
+          echo "Deployed version $2 from branch $3"
           EOF
